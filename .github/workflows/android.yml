@@ -83,6 +83,7 @@ jobs:
             android.permission.ACCESS_LOCAL_NETWORK \
             android.permission.CAMERA \
             android.permission.INTERNET \
+            android.permission.RECORD_AUDIO \
             io.github.tdfb.lantern.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION |
             sort > allowed
           diff allowed asked

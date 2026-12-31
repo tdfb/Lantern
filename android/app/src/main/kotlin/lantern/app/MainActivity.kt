@@ -17,6 +17,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 
@@ -62,6 +64,19 @@ private fun Lantern(model: LanternViewModel = viewModel()) {
         if (missing(network).isEmpty()) model.check() else model.blocked()
     }
 
+    val askToRecord = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted -> if (granted) model.talk() else model.noMicrophone() }
+
+    fun talk() {
+        val record = Manifest.permission.RECORD_AUDIO
+        if (model.mic == Mic.IDLE && missing(listOf(record)).isNotEmpty()) askToRecord.launch(record)
+        else model.talk()
+    }
+
+    // nothing listens or talks once the app has left the screen
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { model.hidden() }
+
     fun scan() {
         val wanted = missing(listOf(Manifest.permission.CAMERA) + network)
         if (wanted.isEmpty()) model.scan() else askToScan.launch(wanted.toTypedArray())
@@ -90,7 +105,7 @@ private fun Lantern(model: LanternViewModel = viewModel()) {
                 connect()
                 onPauseOrDispose {}
             }
-            ChatScreen(model, onCheck = ::connect)
+            ChatScreen(model, onCheck = ::connect, onTalk = ::talk)
         }
     }
 }

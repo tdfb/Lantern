@@ -32,6 +32,7 @@ import Network.Wai
 import Network.Wai.Handler.Warp
 import Network.Wai.Handler.WarpTLS (runTLSSocket)
 import System.Exit
+import System.Directory
 import System.FilePath
 import System.IO.Temp (withSystemTempDirectory)
 import System.Process
@@ -43,6 +44,7 @@ import Lantern.Models
 import Lantern.Names
 import Lantern.Pairing
 import Lantern.Server
+import Lantern.Speech
 import Lantern.Upstream
 
 ---------------------------------------------------------------- stand-in
@@ -129,6 +131,7 @@ withRig use = withSystemTempDirectory "lantern" $ \tmp' -> do
   testWithApplication (pure (stubApp stub')) $ \upstreamPort -> do
     identity' <- ensureIdentity tmp'
     env' <- Env tmp' identity' <$> newUpstream upstreamPort <*> newMVar ()
+      <*> newSpeech (tmp' </> "speech")
     run' env' $ \port' -> use (Rig env' stub' ("https://127.0.0.1:" <> show port') tmp')
   where
     run' env' inner = do
@@ -179,6 +182,34 @@ pairFully rig phone = do
   (202, _) <- call rig mgr "POST" "/pair" (pairing token phone)
   approve rig
   pure mgr
+
+---------------------------------------------------------------- pretend speech
+
+-- | Scripts in place of Whisper and Piper. Whisper "hears" what it was told and
+-- the size of its file; Piper "says" the voice it was given and the text.
+installSpeech :: FilePath -> IO ()
+installSpeech home = do
+  mapM_ (createDirectoryIfMissing True . (home </>)) ["bin", "venv/bin", "voices"]
+  writeFile (home </> "whisper.bin") "model"
+  script (home </> "bin/whisper-cli")
+    [ "echo \" $*\"", "for last; do :; done", "echo \" $(wc -c < \"$last\")\"" ]
+  script (home </> "venv/bin/piper") [ "printf '%s:' \"$(basename \"$2\")\"", "cat" ]
+  forM_ ["en", "pt"] $ \l -> do
+    writeFile (home </> "voices" </> l <> ".onnx") "voice"
+    writeFile (home </> "voices" </> l <> ".onnx.json") "{\"audio\":{\"sample_rate\":22050}}"
+  where
+    script path body = do
+      writeFile path (unlines ("#!/bin/sh" : body))
+      getPermissions path >>= setPermissions path . setOwnerExecutable True
+
+recording :: B.ByteString
+recording = "RIFF\0\0\0\0WAVE" <> B.replicate 88 0
+
+send :: Rig -> H.Manager -> String -> B.ByteString -> IO (Int, BL.ByteString)
+send rig mgr path body = do
+  req <- H.parseRequest (base rig <> path)
+  res <- H.httpLbs req { H.method = "POST", H.requestBody = H.RequestBodyBS body } mgr
+  pure (statusCode (H.responseStatus res), H.responseBody res)
 
 ---------------------------------------------------------------- checks
 
@@ -362,6 +393,55 @@ main = do
     modelTitle [qwenName] qwenName == "Qwen4 35B"
     && fmap field (levelsFor "my-model" "'xhigh' 'high' 'low' 'off'") == Just TopLevel
     && isNothing (levelsFor "llama-3" "{{ messages }}")
+
+  test "an unpaired phone can't use speech" $ withRig $ \rig -> do
+    installSpeech (tmp rig </> "speech")
+    _ <- newOffer (tmp rig) lifetime
+    mgr <- managerFor rig =<< newPhone (tmp rig) "stranger"
+    (a, _) <- send rig mgr "/lantern/transcribe" recording
+    (b, _) <- send rig mgr "/lantern/speak" "{\"text\":\"hi\"}"
+    (c, _) <- call rig mgr "GET" "/lantern/speech" Nothing
+    pure (all (== 403) [a, b, c])
+
+  test "without the speech engines, the phone is told so" $ withRig $ \rig -> do
+    mgr <- pairFully rig =<< newPhone (tmp rig) "phone"
+    (200, what) <- call rig mgr "GET" "/lantern/speech" Nothing
+    (b, _) <- send rig mgr "/lantern/speak" "{\"text\":\"hi\"}"
+    pure (decode what == Just (object ["listen" .= False, "speak" .= ([] :: [Text])]) && b == 501)
+
+  test "a recording comes back as text, and isn't kept" $ withRig $ \rig -> do
+    installSpeech (tmp rig </> "speech")
+    mgr <- pairFully rig =<< newPhone (tmp rig) "phone"
+    let heard path = do
+          (200, body) <- send rig mgr path recording
+          Just said <- pure (decode body >>= parseMaybe (withObject "t" (.: "text")))
+          pure (T.words said)
+    given <- heard "/lantern/transcribe?language=pt"
+    odd' <- heard "/lantern/transcribe?language=--help"
+    let language ws = take 1 (drop 1 (dropWhile (/= "-l") ws))
+        file = last (init given)
+    kept <- doesFileExist (T.unpack file)
+    pure (language given == ["pt"] && language odd' == ["auto"] && last given == "100" && not kept)
+
+  test "only sound is given to Whisper" $ withRig $ \rig -> do
+    installSpeech (tmp rig </> "speech")
+    mgr <- pairFully rig =<< newPhone (tmp rig) "phone"
+    (a, _) <- send rig mgr "/lantern/transcribe" (B.replicate 100 65)
+    pure (a == 400)
+
+  test "text comes back as a WAV in a voice of its language" $ withRig $ \rig -> do
+    installSpeech (tmp rig </> "speech")
+    mgr <- pairFully rig =<< newPhone (tmp rig) "phone"
+    let say t = do
+          (200, sound) <- send rig mgr "/lantern/speak" (BL.toStrict (encode (object ["text" .= (t :: Text)])))
+          let bytes = BL.toStrict sound
+          pure (B.take 4 bytes, BC.takeWhile (/= ':') (B.drop 44 bytes))
+    pt <- say "Você não está com o que precisa?"
+    en <- say "Is this what you wanted to hear?"
+    removeFile (tmp rig </> "speech/voices/pt.onnx")
+    only <- say "Não, obrigado."
+    pure (map fst [pt, en, only] == ["RIFF", "RIFF", "RIFF"]
+      && map snd [pt, en, only] == ["pt.onnx", "en.onnx", "en.onnx"])
 
   total <- readIORef failures
   if total == 0 then putStrLn "All gateway tests passed." else exitFailure

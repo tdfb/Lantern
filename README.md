@@ -41,6 +41,25 @@ don't trust Hackage's current signing keys. The file names them, for this projec
 touching your own `cabal` settings. Compare them with
 [the key holders' list](https://github.com/haskell-infra/hackage-root-keys).
 
+## Speech (optional)
+
+Talk to the model and hear it answer, in English or Brazilian Portuguese.
+[Whisper](https://github.com/ggml-org/whisper.cpp) writes down what you say and
+[Piper](https://github.com/OHF-Voice/piper1-gpl) reads replies, both on the
+desktop. Your voice goes from the phone to your desktop and nowhere else.
+
+```sh
+sudo apt install python3-venv curl
+deploy/speech.sh          # about 600 MB; "deploy/speech.sh large" hears better, slower
+```
+
+Then **Check connection** in the app's menu. The engines go in
+`~/.local/share/local-speech`, which [Hermit](https://github.com/tdfb/Hermit)
+uses too. They run on the processor, not the graphics card, and only while you
+use them; delete that folder to remove them. If you update from an older
+gateway, run `git pull`, `deploy/build.sh` and
+`systemctl --user restart lantern-gateway` first.
+
 ## Pair, list, revoke
 
 ```sh
@@ -103,12 +122,17 @@ menu and run `lantern-gateway revoke` on the desktop.
 - What the model thought is folded away above each reply; tap to open it.
 - Replies show Markdown and code blocks. Links are written out and can't be
   tapped, and images are never loaded.
+- **Microphone** (in the message box): speak, tap again to stop (two minutes at
+  most). The words appear in the box for you to check, then **Send**. Choosing
+  your language under **I speak** makes this about twice as fast.
+- **Read aloud** under a reply, or **Read replies aloud** in the menu. Code is
+  skipped.
 - The chat lasts only as long as Android keeps the app in memory. If you switch
   to another app during a long reply, Android may pause or cut it.
 
 The phone's key is made inside the Android Keystore and never leaves it. The app
-asks for the camera (to scan) and the network, and has no analytics, crash
-reporting or Google services.
+asks for the camera (to scan), the microphone (when you first speak a message)
+and the network, and has no analytics, crash reporting or Google services.
 
 ### Updating: use one signing key
 
@@ -172,6 +196,8 @@ ignores the field: please say so.
 | *No longer accepts this phone* | it was revoked: unpair in the app and pair again |
 | *Too long for the model* | start a new chat, or give llama-server a bigger context (`-c`) |
 | *The connection was lost* | tap **Retry** |
+| No microphone button or **Read aloud** | run `deploy/speech.sh`, then **Check connection** |
+| Speech fails | `journalctl --user -u lantern-gateway` says why |
 | The camera won't read the code | make the terminal window bigger or its text smaller, and hold the phone square to it |
 | `adb install` says `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | signed with another key: `adb uninstall io.github.tdfb.lantern`, install, pair again |
 
@@ -185,6 +211,9 @@ All requests need a client certificate. Unpaired phones may use only the first t
 | `GET /pair/status` | 200 paired, 202 waiting for you, 403 refused |
 | `GET /lantern/models` | names, levels and default level |
 | `GET /v1/models` | as llama-server gives it |
+| `GET /lantern/speech` | whether it can hear, and the languages it can speak |
+| `POST /lantern/transcribe` | a WAV in, `{"text"}` out; `?language=en` or `pt` |
+| `POST /lantern/speak` `{"text"}` | a WAV |
 | `POST /v1/chat/completions` | as llama-server gives it, streamed. Add `"lantern_level"` to pick a level |
 
 Errors are `{"error": code}`: `no_model` (502), `level_not_offered` (409, the
@@ -198,6 +227,9 @@ text it tries to send.
 ```sh
 cabal --config-file=deploy/cabal.config test all
 ```
+
+Those use stand-ins for Whisper and Piper. To try the real ones, set
+`LANTERN_SPEECH_DATA=~/.local/share` for the test below.
 
 The app's connection to the gateway is tested on an ordinary computer against a
 real gateway (leave `LANTERN_GATEWAY` out to skip those):

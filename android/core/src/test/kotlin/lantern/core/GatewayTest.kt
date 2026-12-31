@@ -54,11 +54,24 @@ class GatewayTest {
             exchange.responseBody.use { it.write(answer) }
         }
         llama.start()
+        serve(emptyMap())
+    }
+
+    private fun restartWith(environment: Map<String, String>) {
+        served?.destroy()
+        served?.waitFor(5, TimeUnit.SECONDS)
+        File(dir, "lantern/serving.json").delete()
+        serve(environment)
+    }
+
+    private fun serve(environment: Map<String, String>) {
         port = ServerSocket(0).use { it.localPort }
         served = gateway(
             "serve", "--listen", "127.0.0.1", "--port", "$port",
             "--upstream-port", "${llama.address.port}",
-        ).redirectOutput(File(dir, "serve.log")).start()
+        ).apply { environment().putAll(environment) }
+            .redirectErrorStream(true)
+            .redirectOutput(File(dir, "serve.log")).start()
         val deadline = System.currentTimeMillis() + 10_000
         while (!File(dir, "lantern/serving.json").exists()) {
             check(System.currentTimeMillis() < deadline) { "the gateway didn't start" }
@@ -177,6 +190,20 @@ class GatewayTest {
         assertEquals("out of memory", failure.what)
         refusal = null
         assertThrows(Failure.ModelChanged::class.java) { gateway.say("medium").read {} }
+    }
+
+    /** With the real engines: set LANTERN_SPEECH_DATA to where deploy/speech.sh put them. */
+    @Test
+    fun hearsWhatItSaid() {
+        val data = System.getenv("LANTERN_SPEECH_DATA")
+        assumeNotNull(data)
+        restartWith(mapOf("XDG_DATA_HOME" to data))
+        val gateway = paired()
+        assertEquals(Speech(true, listOf("en", "pt")), gateway.speech())
+        val english = gateway.transcribe(gateway.speak("Tomorrow we will walk along the river."), null)
+        assertTrue(english, "river" in english.lowercase())
+        val portuguese = gateway.transcribe(gateway.speak("Amanhã vamos caminhar perto do rio."), "pt")
+        assertTrue(portuguese, "caminhar" in portuguese.lowercase())
     }
 
     @After

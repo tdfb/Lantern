@@ -32,6 +32,7 @@ import Lantern.Devices
 import Lantern.Identity
 import Lantern.Pairing
 import Lantern.Server
+import Lantern.Speech
 import Lantern.Store
 import Lantern.Upstream
 
@@ -81,6 +82,7 @@ serve dir options = do
   identity' <- ensureIdentity dir
   _ <- listDevices dir  -- say now if the list of phones can't be read
   env <- Env dir identity' <$> newUpstream upstreamPort <*> newMVar ()
+    <*> (speechDir >>= newSpeech)
   let settings = setHost (fromString listen) . setPort port . setServerName ""
         . setHTTP2Disabled . setOnException quiet
         . setBeforeMainLoop (announce listen port identity') $ defaultSettings

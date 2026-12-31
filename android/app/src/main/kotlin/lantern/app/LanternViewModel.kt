@@ -14,6 +14,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -26,10 +27,13 @@ import lantern.core.Offer
 import lantern.core.PairState
 import lantern.core.Piece
 import lantern.core.Reply
+import lantern.core.Speech
 import lantern.core.conversation
 import lantern.core.fingerprintOf
 import lantern.core.parseOffer
+import lantern.core.pieces
 import lantern.core.shortCode
+import lantern.core.speakable
 
 sealed interface Screen {
     /** Not paired. [problem] says why the last attempt failed. */
@@ -56,6 +60,9 @@ class Turn(val question: String) {
     var running by mutableStateOf(true)
 }
 
+/** Where a spoken question is. */
+enum class Mic { IDLE, RECORDING, WRITING }
+
 class LanternViewModel(app: Application) : AndroidViewModel(app) {
     private val store = DesktopStore(app)
     private val choices = app.getSharedPreferences("chat", Context.MODE_PRIVATE)
@@ -77,6 +84,31 @@ class LanternViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     val busy get() = turns.lastOrNull()?.running == true
+
+    /** What the desktop can do with speech. */
+    var speech by mutableStateOf(Speech())
+        private set
+    var mic by mutableStateOf(Mic.IDLE)
+        private set
+
+    /** The reply being read aloud. */
+    var reading by mutableStateOf<Turn?>(null)
+        private set
+
+    /** What last went wrong with speech. */
+    var speechProblem by mutableStateOf<String?>(null)
+        private set
+
+    var readReplies by mutableStateOf(choices.getBoolean("read", false))
+        private set
+
+    /** The language you speak: "en", "pt", or null to let Whisper tell. */
+    var language by mutableStateOf(choices.getString("language", null))
+        private set
+
+    private var recorder: Recorder? = null
+    private var writing: Job? = null
+    private var talking: Job? = null
 
     private var gateway: Gateway? = null
     private var answering: Job? = null
@@ -160,6 +192,7 @@ class LanternViewModel(app: Application) : AndroidViewModel(app) {
                 val found = io { gateway()?.models()?.firstOrNull() }
                 show(found)
                 problem = if (found == null) NO_MODEL else null
+                speech = io { gateway()?.speech() } ?: Speech()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Failure) {
@@ -197,20 +230,141 @@ class LanternViewModel(app: Application) : AndroidViewModel(app) {
         ask(question)
     }
 
+    fun noMicrophone() {
+        speechProblem = "Lantern isn't allowed to use the microphone. Allow it in the phone's settings."
+    }
+
+    fun readReplies(on: Boolean) {
+        readReplies = on
+        choices.edit { putBoolean("read", on) }
+        if (!on) quiet()
+    }
+
+    fun speakIn(chosen: String?) {
+        language = chosen
+        choices.edit { if (chosen == null) remove("language") else putString("language", chosen) }
+    }
+
+    /** Starts listening, or ends and writes down what was said. */
+    fun talk() {
+        when (mic) {
+            Mic.IDLE -> listen()
+            Mic.RECORDING -> write()
+            Mic.WRITING -> {}
+        }
+    }
+
+    private fun listen() {
+        quiet()
+        speechProblem = null
+        recorder = Recorder.start(onFull = { viewModelScope.launch { write() } })
+        if (recorder == null) {
+            speechProblem = "The microphone can't be used just now."
+        } else {
+            mic = Mic.RECORDING
+        }
+    }
+
+    private fun write() {
+        if (mic != Mic.RECORDING) return
+        val recording = recorder ?: return
+        recorder = null
+        mic = Mic.WRITING
+        writing = viewModelScope.launch {
+            try {
+                val sound = io { recording.finish() }
+                val words = io { gateway()?.transcribe(sound, language) }.orEmpty()
+                if (words.isEmpty()) {
+                    speechProblem = "Didn't catch anything."
+                } else {
+                    // added to what you had typed, for you to check and send
+                    draft = listOf(draft.trimEnd(), words).filter { it.isNotEmpty() }.joinToString(" ")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Failure) {
+                speechProblem = whenPaired(e)
+            } catch (e: Exception) {
+                speechProblem = "Something went wrong: ${e.message ?: e.javaClass.simpleName}"
+            }
+            mic = Mic.IDLE
+        }
+    }
+
+    /** Drops a recording, and whatever is being written down. */
+    fun forget() {
+        recorder?.end()
+        recorder = null
+        writing?.cancel()
+        mic = Mic.IDLE
+    }
+
+    /** Reads a reply aloud, a piece at a time. */
+    fun read(turn: Turn) {
+        quiet()
+        speechProblem = null
+        val gateway = gateway() ?: return
+        val parts = pieces(speakable(turn.answer))
+        if (parts.isEmpty()) return
+        reading = turn
+        talking = viewModelScope.launch {
+            // a failure waits inside the result: let loose in "async", it would
+            // take the whole app down
+            fun fetch(part: String) = async(Dispatchers.IO) { runCatching { gateway.speak(part) } }
+            try {
+                var sound = fetch(parts.first())
+                for (i in parts.indices) {
+                    val ready = sound.await().getOrThrow()
+                    // the next piece is made while this one plays
+                    if (i + 1 < parts.size) sound = fetch(parts[i + 1])
+                    play(ready)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Failure) {
+                speechProblem = whenPaired(e)
+            } catch (e: Exception) {
+                speechProblem = "Couldn't read it aloud: ${e.message ?: e.javaClass.simpleName}"
+            }
+            reading = null
+        }
+    }
+
+    fun quiet() {
+        talking?.cancel()
+        talking = null
+        reading = null
+    }
+
+    /** The app is no longer on screen: no listening or talking from here. */
+    fun hidden() {
+        if (mic == Mic.RECORDING) forget()
+        quiet()
+    }
+
+    override fun onCleared() {
+        recorder?.end()
+    }
+
     /** Asks the last question again. */
     fun retry() {
         if (busy) return
+        quiet()
         ask(turns.removeLastOrNull()?.question ?: return)
     }
 
     /** Takes the last question back into the box, to change it. */
     fun edit() {
         if (busy) return
+        quiet()
         draft = turns.removeLastOrNull()?.question ?: return
     }
 
     fun newChat() {
         stop()
+        quiet()
+        forget()
+        speechProblem = null
         turns.clear()
         draft = ""
     }
@@ -231,6 +385,8 @@ class LanternViewModel(app: Application) : AndroidViewModel(app) {
     private fun ask(question: String) {
         val gateway = gateway() ?: return
         val earlier = turns.map { Exchange(it.question, it.answer) }
+        quiet()
+        speechProblem = null
         val turn = Turn(question)
         turns.add(turn)
         work?.cancel()
@@ -254,6 +410,9 @@ class LanternViewModel(app: Application) : AndroidViewModel(app) {
                     End.FINISHED -> null
                     End.OUT_OF_ROOM -> "Cut short: the model ran out of room."
                     End.STOPPED -> STOPPED
+                }
+                if (readReplies && speech.speak.isNotEmpty() && turn.note != STOPPED && mic == Mic.IDLE) {
+                    read(turn)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -302,6 +461,7 @@ class LanternViewModel(app: Application) : AndroidViewModel(app) {
         gateway = null
         model = null
         problem = null
+        speech = Speech()
         screen = Screen.Start()
     }
 
@@ -314,7 +474,7 @@ class LanternViewModel(app: Application) : AndroidViewModel(app) {
         is Failure.NotAccepted ->
             "That code has run out or was already used. Run \"pair\" again on the desktop."
         is Failure.NoModel -> NO_MODEL
-        is Failure.ModelChanged, is Failure.TooLong, is Failure.CutOff ->
+        is Failure.ModelChanged, is Failure.TooLong, is Failure.CutOff, is Failure.NoSpeech ->
             "Pairing failed: the desktop gave an answer that makes no sense here."
         is Failure.Unexpected -> "The desktop gave ${failure.what}."
     }
@@ -329,6 +489,7 @@ class LanternViewModel(app: Application) : AndroidViewModel(app) {
         is Failure.ModelChanged -> "The model on your desktop changed. Try again."
         is Failure.TooLong -> "This chat has grown too long for the model. Start a new one."
         is Failure.CutOff -> "The connection was lost before the reply was finished."
+        is Failure.NoSpeech -> "Speech isn't set up on your desktop: see the README."
         is Failure.Unexpected -> "Error from the desktop: ${failure.what}"
     }
 

@@ -16,6 +16,16 @@ network.
 - **llama-server's other endpoints:** a paired phone can list models and chat,
   nothing else.
 
+## Speech
+
+- Recordings and spoken replies pass only between the phone and the desktop,
+  inside the same TLS connection, and are held in memory. The one file Whisper
+  needs is written to your private in-memory folder and removed at once.
+- Whisper and Piper are other people's programs reading data a paired phone
+  sends. They get it as data, never as part of a command.
+- The setup script downloads pinned versions and checks every model and voice
+  against a checksum. Piper's own Python dependencies are not pinned that way.
+
 ## On the phone
 
 - The key is made in the Android Keystore and can't be copied out, not even by

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -20,9 +21,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -40,6 +44,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
@@ -47,7 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 @Composable
-fun ChatScreen(chat: LanternViewModel, onCheck: () -> Unit) {
+fun ChatScreen(chat: LanternViewModel, onCheck: () -> Unit, onTalk: () -> Unit) {
     // a long reply shouldn't be interrupted by the screen going dark
     val view = LocalView.current
     val busy = chat.busy
@@ -60,7 +65,10 @@ fun ChatScreen(chat: LanternViewModel, onCheck: () -> Unit) {
         Header(chat, onCheck)
         HorizontalDivider()
         Turns(chat, Modifier.weight(1f).fillMaxWidth())
-        Composer(chat)
+        chat.speechProblem?.let {
+            Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.tertiary)
+        }
+        Composer(chat, onTalk)
     }
 }
 
@@ -92,6 +100,20 @@ private fun Header(chat: LanternViewModel, onCheck: () -> Unit) {
                         onClick = { menu = false; onCheck() },
                         enabled = !chat.busy,
                     )
+                    if (chat.speech.speak.isNotEmpty()) {
+                        DropdownMenuItem(
+                            text = { Text((if (chat.readReplies) "✓ " else "") + "Read replies aloud") },
+                            onClick = { menu = false; chat.readReplies(!chat.readReplies) },
+                        )
+                    }
+                    if (chat.speech.listen) {
+                        listOf(null to "Any language", "en" to "English", "pt" to "Português").forEach { (code, name) ->
+                            DropdownMenuItem(
+                                text = { Text((if (chat.language == code) "✓ " else "") + "I speak: $name") },
+                                onClick = { menu = false; chat.speakIn(code) },
+                            )
+                        }
+                    }
                     DropdownMenuItem(
                         text = { Text("Unpair") },
                         onClick = { menu = false; unpairing = true },
@@ -201,14 +223,14 @@ private fun Turns(chat: LanternViewModel, modifier: Modifier) {
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         itemsIndexed(turns, key = { _, turn -> System.identityHashCode(turn) }) { i, turn ->
-            TurnView(turn, latest = i == turns.lastIndex, onRetry = chat::retry, onEdit = chat::edit)
+            TurnView(turn, chat, latest = i == turns.lastIndex)
         }
         item { Spacer(Modifier.height(1.dp)) }
     }
 }
 
 @Composable
-private fun TurnView(turn: Turn, latest: Boolean, onRetry: () -> Unit, onEdit: () -> Unit) {
+private fun TurnView(turn: Turn, chat: LanternViewModel, latest: Boolean) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.fillMaxWidth().padding(start = 40.dp), contentAlignment = Alignment.CenterEnd) {
             Surface(
@@ -241,10 +263,19 @@ private fun TurnView(turn: Turn, latest: Boolean, onRetry: () -> Unit, onEdit: (
         }
         if (!turn.running) {
             Row {
-                if (turn.answer.isNotEmpty()) CopyButton("Copy", turn.answer)
+                if (turn.answer.isNotEmpty()) {
+                    CopyButton("Copy", turn.answer)
+                    if (chat.speech.speak.isNotEmpty()) {
+                        if (chat.reading === turn) {
+                            TextButton(onClick = chat::quiet) { Text("Stop reading") }
+                        } else {
+                            TextButton(onClick = { chat.read(turn) }) { Text("Read aloud") }
+                        }
+                    }
+                }
                 if (latest) {
-                    TextButton(onClick = onRetry) { Text("Retry") }
-                    TextButton(onClick = onEdit) { Text("Edit question") }
+                    TextButton(onClick = chat::retry) { Text("Retry") }
+                    TextButton(onClick = chat::edit) { Text("Edit") }
                 }
             }
         }
@@ -275,7 +306,7 @@ private fun Thinking(thought: String, going: Boolean) {
 }
 
 @Composable
-private fun Composer(chat: LanternViewModel) {
+private fun Composer(chat: LanternViewModel, onTalk: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.Bottom,
@@ -284,7 +315,32 @@ private fun Composer(chat: LanternViewModel) {
         OutlinedTextField(
             value = chat.draft,
             onValueChange = { chat.draft = it },
-            placeholder = { Text("Message") },
+            placeholder = {
+                Text(
+                    when (chat.mic) {
+                        Mic.IDLE -> "Message"
+                        Mic.RECORDING -> "Listening… tap ■ when done"
+                        Mic.WRITING -> "Writing it down…"
+                    },
+                )
+            },
+            trailingIcon = if (!chat.speech.listen) null else {
+                {
+                    if (chat.mic == Mic.WRITING) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    } else {
+                        val recording = chat.mic == Mic.RECORDING
+                        IconButton(onClick = onTalk) {
+                            Icon(
+                                painterResource(if (recording) R.drawable.ic_stop else R.drawable.ic_mic),
+                                contentDescription = if (recording) "Stop recording" else "Speak",
+                                tint = if (recording) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
+            },
             maxLines = 6,
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             shape = RoundedCornerShape(20.dp),
@@ -293,7 +349,10 @@ private fun Composer(chat: LanternViewModel) {
         if (chat.busy) {
             Button(onClick = chat::stop) { Text("Stop") }
         } else {
-            Button(onClick = chat::send, enabled = chat.draft.isNotBlank()) { Text("Send") }
+            Button(
+                onClick = chat::send,
+                enabled = chat.draft.isNotBlank() && chat.mic == Mic.IDLE,
+            ) { Text("Send") }
         }
     }
 }

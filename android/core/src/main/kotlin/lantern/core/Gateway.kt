@@ -6,6 +6,7 @@ import javax.net.ssl.SSLException
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONException
@@ -33,6 +34,9 @@ sealed class Failure : Exception() {
 
     /** The connection was lost part way through a reply. */
     class CutOff : Failure()
+
+    /** The speech engines aren't installed on the desktop. */
+    class NoSpeech : Failure()
 
     class Unexpected(val what: String) : Failure()
 }
@@ -92,6 +96,57 @@ class Gateway(
         // a long prompt can take minutes before the first word
         val patient = client.newBuilder().readTimeout(10, TimeUnit.MINUTES).build()
         return Reply(patient.newCall(request), ::explain)
+    }
+
+    /** What the desktop can do with speech. A gateway too old to say has none. */
+    fun speech(): Speech = ask("/lantern/speech") { status, text ->
+        when (status) {
+            200 -> try {
+                val json = JSONObject(text)
+                val speak = json.getJSONArray("speak")
+                Speech(json.getBoolean("listen"), (0 until speak.length()).map { speak.getString(it) })
+            } catch (e: JSONException) {
+                throw Failure.Unexpected("an answer that can't be read")
+            }
+            403 -> throw Failure.NotAccepted()
+            404 -> Speech()
+            else -> throw Failure.Unexpected("status $status")
+        }
+    }
+
+    /** The words in a WAV recording; [language] is "en", "pt" or null to guess. */
+    fun transcribe(recording: ByteArray, language: String?): String {
+        val path = "/lantern/transcribe" + if (language == null) "" else "?language=$language"
+        val answer = speechCall(path, recording.toRequestBody("audio/wav".toMediaType()))
+        return try {
+            JSONObject(answer.decodeToString()).getString("text")
+        } catch (e: JSONException) {
+            throw Failure.Unexpected("an answer that can't be read")
+        }
+    }
+
+    /** The text read aloud, as a WAV. */
+    fun speak(text: String): ByteArray {
+        val body = JSONObject().put("text", text).toString()
+        return speechCall("/lantern/speak", body.toRequestBody("application/json".toMediaType()))
+    }
+
+    private fun speechCall(path: String, body: RequestBody): ByteArray {
+        val request = Request.Builder().url("https://${hosts[last]}:$port$path").post(body).build()
+        // the desktop gives its engines two minutes
+        val patient = client.newBuilder().readTimeout(150, TimeUnit.SECONDS).build()
+        try {
+            patient.newCall(request).execute().use { response ->
+                return when (response.code) {
+                    200 -> response.body.bytes()
+                    403 -> throw Failure.NotAccepted()
+                    501 -> throw Failure.NoSpeech()
+                    else -> throw Failure.Unexpected("status ${response.code} from speech")
+                }
+            }
+        } catch (e: IOException) {
+            throw explain(e)
+        }
     }
 
     private fun pairState(status: Int) = when (status) {
