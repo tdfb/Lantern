@@ -1,0 +1,5 @@
+dist-newstyle/
+*.apk
+local.properties
+build/
+.gradle/
