@@ -10,6 +10,7 @@ import javax.net.ssl.X509KeyManager
 import javax.net.ssl.X509TrustManager
 import okhttp3.ConnectionSpec
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.TlsVersion
 
 /** SHA-256 of a certificate, in hex, as the gateway writes it. */
@@ -58,6 +59,9 @@ fun pinnedClient(fingerprint: String, identity: X509KeyManager): OkHttpClient {
                     .build(),
             ),
         )
+        // plain HTTP/1.1, as the gateway's own tests speak it: one request to a
+        // connection, and giving up on a reply closes it
+        .protocols(listOf(Protocol.HTTP_1_1))
         .proxy(Proxy.NO_PROXY)
         .followRedirects(false)
         .followSslRedirects(false)

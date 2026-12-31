@@ -1,11 +1,13 @@
 package lantern.core
 
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -22,6 +24,15 @@ sealed class Failure : Exception() {
 
     /** The gateway is there and llama-server isn't. */
     class NoModel : Failure()
+
+    /** The model was changed and doesn't have the level asked for. */
+    class ModelChanged : Failure()
+
+    /** The conversation no longer fits in the model's context. */
+    class TooLong : Failure()
+
+    /** The connection was lost part way through a reply. */
+    class CutOff : Failure()
 
     class Unexpected(val what: String) : Failure()
 }
@@ -59,6 +70,28 @@ class Gateway(
             status != 200 -> throw Failure.Unexpected("status $status")
             else -> parseModels(text)
         }
+    }
+
+    /**
+     * Asks for a reply, to the address that last answered; call [models] first
+     * to find it. Nothing is sent until the reply is read.
+     */
+    fun chat(model: String, said: List<Said>, level: String?): Reply {
+        val messages = JSONArray()
+        for (one in said) {
+            messages.put(
+                JSONObject().put("role", if (one.mine) "user" else "assistant").put("content", one.text),
+            )
+        }
+        val body = JSONObject().put("model", model).put("messages", messages).put("stream", true)
+        if (level != null) body.put("lantern_level", level)
+        val request = Request.Builder()
+            .url("https://${hosts[last]}:$port/v1/chat/completions")
+            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        // a long prompt can take minutes before the first word
+        val patient = client.newBuilder().readTimeout(10, TimeUnit.MINUTES).build()
+        return Reply(patient.newCall(request), ::explain)
     }
 
     private fun pairState(status: Int) = when (status) {

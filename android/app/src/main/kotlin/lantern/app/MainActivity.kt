@@ -14,10 +14,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 
 class MainActivity : ComponentActivity() {
@@ -84,9 +84,13 @@ private fun Lantern(model: LanternViewModel = viewModel()) {
             onCancel = model::cancel,
         )
         is Screen.Pairing -> PairingScreen(screen.code, onCancel = model::cancel)
-        is Screen.Paired -> {
-            LaunchedEffect(screen.desktop) { connect() }
-            PairedScreen(screen.desktop, screen.link, onCheck = ::connect, onUnpair = model::unpair)
+        is Screen.Chat -> {
+            // and on coming back: the model on the desktop may have changed
+            LifecycleResumeEffect(screen.desktop) {
+                connect()
+                onPauseOrDispose {}
+            }
+            ChatScreen(model, onCheck = ::connect)
         }
     }
 }

@@ -22,6 +22,10 @@ network.
   the app. Uninstalling or unpairing deletes it.
 - What the app remembers of your desktop (address, certificate fingerprint) is
   not secret, and is left out of Android's backups.
+- Chats are held in memory only, for now. Whatever you copy goes to the
+  phone's clipboard, where other apps may read it.
+- Nothing a model writes can make the app connect anywhere: links are not
+  tappable and images are not fetched.
 - The app pairs only with an address on a private network, so a doctored QR code
   can't point it at a server on the internet.
 
