@@ -1,0 +1,14 @@
+[Unit]
+Description=Lantern gateway (lets a paired phone talk to llama-server)
+# keep trying if the network isn't up yet
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=%h/.local/bin/lantern-gateway serve
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,4 @@
+packages: gateway
+
+-- what Hackage offered on this date, so builds don't drift
+index-state: 2026-12-31T10:01:48Z

@@ -1,0 +1,40 @@
+cabal-version: 3.0
+name:          lantern-gateway
+version:       0.1.0
+license:       GPL-3.0-only
+synopsis:      Lets a paired phone talk to llama-server on this computer
+
+common shared
+  default-language:   GHC2021
+  default-extensions: LambdaCase
+  ghc-options:        -Wall
+
+library
+  import:          shared
+  hs-source-dirs:  src
+  exposed-modules:
+    Lantern.Devices Lantern.Identity Lantern.Models Lantern.Names Lantern.Pairing
+    Lantern.Server Lantern.Store Lantern.Upstream
+  build-depends:
+      base, aeson, bytestring, crypton, crypton-x509, directory, filepath, http-client
+    , http-types, memory, process, text, time, tls >=2.7.3, unix, wai, warp >=3.5.1, warp-tls >=3.4.21
+
+executable lantern-gateway
+  import:         shared
+  hs-source-dirs: app
+  main-is:        Main.hs
+  ghc-options:    -threaded
+  build-depends:
+      base, lantern-gateway, aeson, bytestring, filepath, network, process, text, time
+    , unix, warp, warp-tls
+
+test-suite gateway
+  import:         shared
+  type:           exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is:        Main.hs
+  ghc-options:    -threaded
+  build-depends:
+      base, lantern-gateway, aeson, bytestring, crypton-connection, crypton-x509-validation, data-default, filepath
+    , http-client, http-client-tls, http-types, process, temporary, text, time, tls, wai
+    , warp, warp-tls
