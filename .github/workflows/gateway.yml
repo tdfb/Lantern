@@ -1,0 +1,29 @@
+name: Gateway
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # the same compiler and cabal as Ubuntu 24.04 gives you
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ghc cabal-install qrencode zlib1g-dev
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cabal
+            ~/.cache/cabal
+            ~/.local/state/cabal
+          key: cabal-${{ hashFiles('cabal.project.freeze') }}
+      - run: /usr/bin/cabal --config-file=deploy/cabal.config update
+      - run: >
+          /usr/bin/cabal --config-file=deploy/cabal.config test all
+          --with-compiler=/usr/bin/ghc --test-show-details=direct
