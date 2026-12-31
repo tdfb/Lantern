@@ -14,6 +14,9 @@ import qualified Data.ByteString.Lazy as BL
 import Data.Maybe (isJust)
 import Data.Aeson.Types (Parser)
 import Data.Text (Text)
+import qualified Data.Text as T
+import Data.Text.Encoding (decodeLatin1)
+import System.IO
 import Network.HTTP.Types
 import qualified Network.TLS as TLS
 import Network.Wai
@@ -23,6 +26,7 @@ import Network.Wai.Handler.WarpTLS
 import Lantern.Devices
 import Lantern.Identity
 import Lantern.Pairing
+import Lantern.Speech
 import Lantern.Upstream
 
 data Env = Env
@@ -30,6 +34,7 @@ data Env = Env
   , identity :: Identity
   , upstream :: Upstream
   , claiming :: MVar ()  -- ^ one claim of a pairing offer at a time
+  , speech :: Speech
   }
 
 -- | A client must prove it holds the key of a certificate. Outside a pairing
@@ -68,7 +73,31 @@ application env req respond = case clientCertificate req >>= fingerprintOf of
       ("GET", ["lantern", "models"]) -> models phone (upstream env) >>= respond
       ("POST", ["v1", "chat", "completions"]) -> withBody (8 * 1024 * 1024) $ \body ->
         chat phone (upstream env) (isJust <$> authorise (dir env) print') body respond
+      ("GET", ["lantern", "speech"]) -> do
+        listens <- canListen (speech env)
+        speaks <- voices (speech env)
+        respond (json (object ["listen" .= listens, "speak" .= speaks]))
+      -- four minutes of 16 kHz sound
+      ("POST", ["lantern", "transcribe"]) -> withBody (8 * 1024 * 1024) $ \body -> do
+        let language = lookup "language" (queryString req) >>= id >>= languageNamed . decodeLatin1
+        transcribe (speech env) language (BL.toStrict body) >>=
+          answer (\text -> json (object ["text" .= text]))
+      ("POST", ["lantern", "speak"]) -> withBody (32 * 1024) $ \body ->
+        case decode body >>= parseMaybe (withObject "speak" (.: "text")) of
+          Just text | not (T.null (T.strip text)) -> speak (speech env) Nothing text >>=
+            answer (responseLBS ok200 [(hContentType, "audio/wav")])
+          _ -> respond (failure badRequest400 "bad_request")
       _ -> respond (failure notFound404 "not_found")
+
+    json = responseLBS ok200 [(hContentType, "application/json")] . encode
+
+    answer good = \case
+      Right done -> respond (good done)
+      Left NotInstalled -> respond (failure notImplemented501 "no_speech")
+      Left BadAudio -> respond (failure badRequest400 "bad_audio")
+      Left (Failed why) -> do
+        hPutStrLn stderr ("speech: " <> why)
+        respond (failure internalServerError500 "speech_failed")
 
     pair print' = withBody 4096 $ \body ->
       case decode body >>= parseMaybe parse of

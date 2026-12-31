@@ -14,7 +14,7 @@ library
   hs-source-dirs:  src
   exposed-modules:
     Lantern.Devices Lantern.Identity Lantern.Models Lantern.Names Lantern.Pairing
-    Lantern.Server Lantern.Store Lantern.Upstream
+    Lantern.Server Lantern.Speech Lantern.Store Lantern.Upstream
   build-depends:
       base, aeson, bytestring, crypton, crypton-x509, directory, filepath, http-client
     , http-types, memory, process, text, time, tls >=2.7.3, unix, wai, warp >=3.5.1, warp-tls >=3.4.21
@@ -36,5 +36,5 @@ test-suite gateway
   ghc-options:    -threaded
   build-depends:
       base, lantern-gateway, aeson, bytestring, crypton-connection, crypton-x509-validation, data-default, filepath
-    , http-client, http-client-tls, http-types, process, temporary, text, time, tls, wai
+    , directory, http-client, http-client-tls, http-types, process, temporary, text, time, tls, wai
     , warp, warp-tls
