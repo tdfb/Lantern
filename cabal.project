@@ -1,6 +1,5 @@
 packages: gateway
 
--- what Hackage offered on this date, so builds don't drift
 -- Libraries are picked from Hackage as it was on this date, so a build doesn't
 -- change under you. The versions themselves depend on your GHC.
 index-state: 2026-12-31T10:01:48Z
