@@ -4,8 +4,8 @@ Use the model running on your desktop from your Android phone, on your own
 network, with no cloud in between. A sibling of
 [Hermit](https://github.com/tdfb/Hermit).
 
-**So far the gateway, and an app that pairs with it and shows which model is
-running.** Chat comes next.
+**So far you can pair and chat. The app doesn't save chats yet**: history,
+encrypted on the phone, comes next.
 
 ```
 phone  --TLS 1.3, both sides prove a key-->  lantern-gateway :8443
@@ -93,8 +93,18 @@ install apps.
    ask to let Lantern reach your local network; allow that too.
 3. Check that the desktop shows the same code as the phone, and type `y` there.
 
-The app then names the model that is running. To stop, press **Unpair** in the
-app and run `lantern-gateway revoke` on the desktop.
+The app then names the model that is running. To stop, choose **Unpair** in its
+menu and run `lantern-gateway revoke` on the desktop.
+
+### Chat
+
+- The model's name is at the top, with its thinking level under it.
+- **Stop** ends a reply, and llama-server stops working on it.
+- What the model thought is folded away above each reply; tap to open it.
+- Replies show Markdown and code blocks. Links are written out and can't be
+  tapped, and images are never loaded.
+- The chat lasts only as long as Android keeps the app in memory. If you switch
+  to another app during a long reply, Android may pause or cut it.
 
 The phone's key is made inside the Android Keystore and never leaves it. The app
 asks for the camera (to scan) and the network, and has no analytics, crash
@@ -160,6 +170,8 @@ ignores the field: please say so.
 | `no_model`, or *No model is running* | start `~/bin/qwen4` or `~/bin/inkling` |
 | *Can't reach your desktop* | the rows about the phone above; also check the app's permissions in the phone's settings |
 | *No longer accepts this phone* | it was revoked: unpair in the app and pair again |
+| *Too long for the model* | start a new chat, or give llama-server a bigger context (`-c`) |
+| *The connection was lost* | tap **Retry** |
 | The camera won't read the code | make the terminal window bigger or its text smaller, and hold the phone square to it |
 | `adb install` says `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | signed with another key: `adb uninstall io.github.tdfb.lantern`, install, pair again |
 

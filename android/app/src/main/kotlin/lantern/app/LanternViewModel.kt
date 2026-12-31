@@ -1,11 +1,14 @@
 package lantern.app
 
 import android.app.Application
+import android.content.Context
 import android.os.Build
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -14,10 +17,16 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import lantern.core.End
+import lantern.core.Exchange
 import lantern.core.Failure
+import lantern.core.Gateway
 import lantern.core.Model
 import lantern.core.Offer
 import lantern.core.PairState
+import lantern.core.Piece
+import lantern.core.Reply
+import lantern.core.conversation
 import lantern.core.fingerprintOf
 import lantern.core.parseOffer
 import lantern.core.shortCode
@@ -31,23 +40,51 @@ sealed interface Screen {
     /** Waiting for the yes at the desktop. */
     data class Pairing(val code: String?) : Screen
 
-    data class Paired(val desktop: Desktop, val link: Link) : Screen
+    data class Chat(val desktop: Desktop) : Screen
 }
 
-/** How things stand with a paired desktop. */
-sealed interface Link {
-    data object Checking : Link
-    data class Ready(val model: Model?) : Link
-    data class Problem(val what: String) : Link
+/** A question and the reply to it, as they are on screen. */
+class Turn(val question: String) {
+    var thought by mutableStateOf("")
+    var answer by mutableStateOf("")
+
+    /** The model that was asked. */
+    var model by mutableStateOf<String?>(null)
+
+    /** What went wrong, or how the reply was cut short. */
+    var note by mutableStateOf<String?>(null)
+    var running by mutableStateOf(true)
 }
 
 class LanternViewModel(app: Application) : AndroidViewModel(app) {
     private val store = DesktopStore(app)
+    private val choices = app.getSharedPreferences("chat", Context.MODE_PRIVATE)
     private var work: Job? = null
+
+    // the conversation; it lasts as long as the app does, until history is built
+    val turns = mutableStateListOf<Turn>()
+    var draft by mutableStateOf("")
+
+    var model by mutableStateOf<Model?>(null)
+        private set
+    var problem by mutableStateOf<String?>(null)
+        private set
+    var checking by mutableStateOf(false)
+        private set
+
+    /** The thinking level picked for the running model, if it has any. */
+    var level by mutableStateOf<String?>(null)
+        private set
+
+    val busy get() = turns.lastOrNull()?.running == true
+
+    private var gateway: Gateway? = null
+    private var answering: Job? = null
+    private var reply: Reply? = null
 
     var screen: Screen by mutableStateOf(
         store.load()?.takeIf { DeviceKey.exists() }
-            ?.let { Screen.Paired(it, Link.Checking) }
+            ?.let { Screen.Chat(it) }
             ?: Screen.Start(),
     )
         private set
@@ -105,43 +142,166 @@ class LanternViewModel(app: Application) : AndroidViewModel(app) {
             return Screen.Start("Not paired: the desktop said no, or the code ran out.")
         }
         store.save(desktop)
-        return Screen.Paired(desktop, Link.Checking)
+        return Screen.Chat(desktop)
+    }
+
+    private fun gateway(): Gateway? {
+        val desktop = (screen as? Screen.Chat)?.desktop ?: return null
+        return gateway ?: desktop.gateway().also { gateway = it }
     }
 
     /** Asks the paired desktop what it is running. */
     fun check() {
-        val paired = screen as? Screen.Paired ?: return
+        if (busy) return
         work?.cancel()
-        screen = paired.copy(link = Link.Checking)
+        checking = true
         work = viewModelScope.launch {
-            val link = try {
-                Link.Ready(io { paired.desktop.gateway().models().firstOrNull() })
+            try {
+                val found = io { gateway()?.models()?.firstOrNull() }
+                show(found)
+                problem = if (found == null) NO_MODEL else null
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Failure) {
-                Link.Problem(whenPaired(e))
+                problem = whenPaired(e)
             } catch (e: Exception) {
-                Link.Problem("Something went wrong: ${e.message ?: e.javaClass.simpleName}")
+                problem = "Something went wrong: ${e.message ?: e.javaClass.simpleName}"
             }
-            screen = paired.copy(link = link)
+            checking = false
         }
     }
 
     /** You said no to local network access, so there is nothing to try. */
     fun blocked() {
-        val paired = screen as? Screen.Paired ?: return
-        screen = paired.copy(
-            link = Link.Problem(
-                "Lantern isn't allowed to reach your own network. " +
-                    "Allow it in the phone's settings.",
-            ),
-        )
+        problem = "Lantern isn't allowed to reach your own network. " +
+            "Allow it in the phone's settings."
+    }
+
+    private fun show(found: Model?) {
+        model = found
+        level = found?.let { m ->
+            choices.getString("level:${m.name}", null)?.takeIf { it in m.levels } ?: m.defaultLevel
+        }
+    }
+
+    fun pick(chosen: String) {
+        val running = model ?: return
+        level = chosen
+        choices.edit { putString("level:${running.name}", chosen) }
+    }
+
+    fun send() {
+        val question = draft.trim()
+        if (question.isEmpty() || busy) return
+        draft = ""
+        ask(question)
+    }
+
+    /** Asks the last question again. */
+    fun retry() {
+        if (busy) return
+        ask(turns.removeLastOrNull()?.question ?: return)
+    }
+
+    /** Takes the last question back into the box, to change it. */
+    fun edit() {
+        if (busy) return
+        draft = turns.removeLastOrNull()?.question ?: return
+    }
+
+    fun newChat() {
+        stop()
+        turns.clear()
+        draft = ""
+    }
+
+    fun stop() {
+        val turn = turns.lastOrNull()?.takeIf { it.running } ?: return
+        val running = reply
+        if (running != null) {
+            running.stop()
+        } else {
+            // still finding the model: nothing has been asked yet
+            answering?.cancel()
+            turn.note = STOPPED
+            turn.running = false
+        }
+    }
+
+    private fun ask(question: String) {
+        val gateway = gateway() ?: return
+        val earlier = turns.map { Exchange(it.question, it.answer) }
+        val turn = Turn(question)
+        turns.add(turn)
+        work?.cancel()
+        checking = false
+        answering = viewModelScope.launch {
+            var mine: Reply? = null
+            try {
+                // asked each time: you may have started another model since
+                val found = io { gateway.models().firstOrNull() } ?: throw Failure.NoModel()
+                show(found)
+                problem = null
+                turn.model = found.name
+                val coming = gateway.chat(
+                    found.id,
+                    conversation(earlier, question),
+                    level.takeIf { found.levels.isNotEmpty() },
+                )
+                mine = coming
+                reply = coming
+                turn.note = when (io { follow(coming, turn) }) {
+                    End.FINISHED -> null
+                    End.OUT_OF_ROOM -> "Cut short: the model ran out of room."
+                    End.STOPPED -> STOPPED
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Failure) {
+                turn.note = whenPaired(e)
+            } catch (e: Exception) {
+                turn.note = "Something went wrong: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                turn.running = false
+                if (reply === mine) reply = null
+            }
+        }
+    }
+
+    /** Puts the reply on screen as it comes, a few times a second. */
+    private fun follow(coming: Reply, turn: Turn): End {
+        val thought = StringBuilder()
+        val answer = StringBuilder()
+        var shown = 0L
+        fun show() {
+            turn.thought = thought.toString()
+            turn.answer = answer.toString()
+        }
+        try {
+            return coming.read { piece ->
+                when (piece) {
+                    is Piece.Thought -> thought.append(piece.text)
+                    is Piece.Words -> answer.append(piece.text)
+                }
+                val now = SystemClock.elapsedRealtime()
+                if (now - shown >= 80) {
+                    shown = now
+                    show()
+                }
+            }
+        } finally {
+            show()
+        }
     }
 
     fun unpair() {
+        newChat()
         work?.cancel()
         store.clear()
         DeviceKey.delete()
+        gateway = null
+        model = null
+        problem = null
         screen = Screen.Start()
     }
 
@@ -154,6 +314,8 @@ class LanternViewModel(app: Application) : AndroidViewModel(app) {
         is Failure.NotAccepted ->
             "That code has run out or was already used. Run \"pair\" again on the desktop."
         is Failure.NoModel -> NO_MODEL
+        is Failure.ModelChanged, is Failure.TooLong, is Failure.CutOff ->
+            "Pairing failed: the desktop gave an answer that makes no sense here."
         is Failure.Unexpected -> "The desktop gave ${failure.what}."
     }
 
@@ -164,12 +326,16 @@ class LanternViewModel(app: Application) : AndroidViewModel(app) {
         is Failure.NotAccepted ->
             "Your desktop no longer accepts this phone. Unpair here, then pair again."
         is Failure.NoModel -> NO_MODEL
-        is Failure.Unexpected -> "The desktop gave ${failure.what}."
+        is Failure.ModelChanged -> "The model on your desktop changed. Try again."
+        is Failure.TooLong -> "This chat has grown too long for the model. Start a new one."
+        is Failure.CutOff -> "The connection was lost before the reply was finished."
+        is Failure.Unexpected -> "Error from the desktop: ${failure.what}"
     }
 
     private companion object {
         const val UNREACHABLE =
             "Can't reach your desktop. Is it on, is this the same Wi-Fi, and does its firewall allow your network?"
         const val NO_MODEL = "No model is running on your desktop."
+        const val STOPPED = "Stopped."
     }
 }

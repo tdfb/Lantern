@@ -1,17 +1,24 @@
 package lantern.core
 
+import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import java.io.File
+import java.io.IOException
+import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.security.KeyStore
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.X509KeyManager
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.json.JSONObject
 import org.junit.Assume.assumeNotNull
 import org.junit.Before
 import org.junit.Test
@@ -32,7 +39,13 @@ class GatewayTest {
         assumeNotNull(program)
         dir = Files.createTempDirectory("lantern").toFile()
         llama = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        // one thread per request: a reply being streamed mustn't block the rest
+        llama.executor = Executors.newCachedThreadPool()
         llama.createContext("/") { exchange ->
+            if (exchange.requestURI.path == "/v1/chat/completions") {
+                chatting(exchange)
+                return@createContext
+            }
             val answer = when (exchange.requestURI.path) {
                 "/v1/models" -> """{"data":[{"id":"/m/Qwen4-35B-Q4_K_M.gguf"}]}"""
                 else -> """{"chat_template":""}"""
@@ -52,6 +65,118 @@ class GatewayTest {
             Thread.sleep(50)
         }
         Thread.sleep(200)
+    }
+
+    /** What the stand-in was last asked, and how it answers. */
+    private var asked: JSONObject? = null
+    private var reply: (OutputStream) -> Unit = {}
+    private var refusal: Pair<Int, String>? = null
+    private val hungUp = CountDownLatch(1)
+
+    private fun chatting(exchange: HttpExchange) {
+        asked = JSONObject(exchange.requestBody.readBytes().decodeToString())
+        refusal?.let { (status, body) ->
+            val answer = body.toByteArray()
+            exchange.sendResponseHeaders(status, answer.size.toLong())
+            exchange.responseBody.use { it.write(answer) }
+            return
+        }
+        exchange.responseHeaders.add("Content-Type", "text/event-stream")
+        exchange.sendResponseHeaders(200, 0)
+        try {
+            exchange.responseBody.use(reply)
+        } catch (e: IOException) {
+            hungUp.countDown()
+        }
+    }
+
+    private fun OutputStream.event(data: String) {
+        write("data: $data\n\n".toByteArray())
+        flush()
+    }
+
+    private fun delta(field: String, text: String) =
+        """{"choices":[{"delta":{"$field":"$text"},"finish_reason":null}]}"""
+
+    private fun finish(why: String) = """{"choices":[{"delta":{},"finish_reason":"$why"}]}"""
+
+    /** A paired phone that has seen the model. */
+    private fun paired(): Gateway {
+        val (identity, _) = phone("talker")
+        val pairing = Pairing()
+        val gateway = connect(pairing.offer, identity)
+        gateway.pair(pairing.offer.token, "talker")
+        pairing.answer(yes = true)
+        gateway.models()
+        return gateway
+    }
+
+    private fun Gateway.say(level: String? = "low") =
+        chat("/m/Qwen4-35B-Q4_K_M.gguf", listOf(Said(true, "hello")), level)
+
+    @Test
+    fun streamsAReply() {
+        val gateway = paired()
+        reply = {
+            it.event("""{"choices":[{"delta":{"role":"assistant","content":null}}]}""")
+            it.event(delta("reasoning_content", "hmm"))
+            it.event(delta("content", "Hi "))
+            it.event(delta("content", "there"))
+            it.event(finish("stop"))
+            it.event("[DONE]")
+        }
+        val pieces = mutableListOf<Piece>()
+        assertEquals(End.FINISHED, gateway.say().read { pieces += it })
+        assertEquals(
+            listOf(Piece.Thought("hmm"), Piece.Words("Hi "), Piece.Words("there")),
+            pieces,
+        )
+        assertEquals("low", asked!!.getString("reasoning_effort"))
+        assertEquals("hello", asked!!.getJSONArray("messages").getJSONObject(0).getString("content"))
+    }
+
+    @Test
+    fun saysWhenTheModelRanOutOfRoom() {
+        val gateway = paired()
+        reply = {
+            it.event(delta("content", "Once"))
+            it.event(finish("length"))
+            it.event("[DONE]")
+        }
+        assertEquals(End.OUT_OF_ROOM, gateway.say().read {})
+    }
+
+    @Test
+    fun aReplyThatBreaksOffIsNotAWholeOne() {
+        val gateway = paired()
+        reply = { it.event(delta("content", "Once")) }
+        assertThrows(Failure.CutOff::class.java) { gateway.say().read {} }
+    }
+
+    @Test
+    fun stopReachesLlamaServer() {
+        val gateway = paired()
+        reply = {
+            while (true) {
+                it.event(delta("content", "more "))
+                Thread.sleep(20)
+            }
+        }
+        val answer = gateway.say()
+        assertEquals(End.STOPPED, answer.read { answer.stop() })
+        assertTrue("llama-server went on writing", hungUp.await(10, TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun explainsWhyThereIsNoReply() {
+        val gateway = paired()
+        refusal = 400 to """{"error":{"type":"exceed_context_size_error","message":"too many"}}"""
+        assertThrows(Failure.TooLong::class.java) { gateway.say().read {} }
+        refusal = 500 to """{"error":{"type":"server_error","message":"out of memory"}}"""
+        val failure = assertThrows(Failure.Unexpected::class.java) { gateway.say().read {} }
+        assertEquals("out of memory", failure.what)
+        refusal = null
+        assertThrows(Failure.ModelChanged::class.java) { gateway.say("medium").read {} }
     }
 
     @After
