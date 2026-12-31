@@ -1,0 +1,95 @@
+name: Android
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # the app's tests talk to a real gateway
+  gateway:
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    steps:
+      - run: >
+          apt-get update && apt-get install -y
+          ca-certificates git ghc cabal-install zlib1g-dev
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cabal
+            ~/.cache/cabal
+            ~/.local/state/cabal
+          key: cabal-app-${{ hashFiles('cabal.project', 'gateway/lantern-gateway.cabal') }}
+      - run: cabal --config-file=deploy/cabal.config update
+      - run: >
+          cabal --config-file=deploy/cabal.config install exe:lantern-gateway
+          --installdir=bin --install-method=copy --overwrite-policy=always
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gateway-for-tests
+          path: bin/lantern-gateway
+          retention-days: 1
+
+  app:
+    needs: gateway
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - run: sudo apt-get update && sudo apt-get install -y qrencode
+      - uses: actions/download-artifact@v4
+        with:
+          name: gateway-for-tests
+          path: ${{ runner.temp }}/gateway
+      - run: chmod +x "$RUNNER_TEMP/gateway/lantern-gateway"
+
+      # Your signing key, if you set one (see the README), so that a new build
+      # installs over the old one. Pull requests never see it.
+      - name: Signing key
+        if: github.event_name != 'pull_request'
+        env:
+          KEYSTORE: ${{ secrets.LANTERN_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.LANTERN_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then
+            printf '%s' "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/lantern.keystore"
+            echo "LANTERN_KEYSTORE=$RUNNER_TEMP/lantern.keystore" >> "$GITHUB_ENV"
+            echo "LANTERN_KEYSTORE_PASSWORD=$PASSWORD" >> "$GITHUB_ENV"
+          fi
+
+      - name: Test, check and build
+        working-directory: android
+        run: |
+          export LANTERN_GATEWAY="$RUNNER_TEMP/gateway/lantern-gateway"
+          ./gradlew :core:test :app:lintDebug :app:assembleDebug
+
+      - name: Nothing in the app that shouldn't be
+        working-directory: android
+        run: |
+          aapt2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
+          "$aapt2" dump permissions app/build/outputs/apk/debug/app-debug.apk |
+            sed -n "s/^uses-permission: name='\(.*\)'.*/\1/p" | sort > asked
+          printf '%s\n' \
+            android.permission.ACCESS_LOCAL_NETWORK \
+            android.permission.CAMERA \
+            android.permission.INTERNET \
+            io.github.tdfb.lantern.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION |
+            sort > allowed
+          diff allowed asked
+          ./gradlew -q :app:dependencies --configuration debugRuntimeClasspath > libraries
+          ! grep -E "play-services|firebase|com\.google\.android\.gms|datatransport" libraries
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lantern-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
