@@ -16,6 +16,15 @@ network.
 - **llama-server's other endpoints:** a paired phone can list models and chat,
   nothing else.
 
+## On the phone
+
+- The key is made in the Android Keystore and can't be copied out, not even by
+  the app. Uninstalling or unpairing deletes it.
+- What the app remembers of your desktop (address, certificate fingerprint) is
+  not secret, and is left out of Android's backups.
+- The app pairs only with an address on a private network, so a doctored QR code
+  can't point it at a server on the internet.
+
 ## What it does not protect against
 
 - A rooted or infected phone, or an unlocked one in someone else's hands.

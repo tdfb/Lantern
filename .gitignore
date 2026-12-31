@@ -1,5 +1,6 @@
 dist-newstyle/
 *.apk
 local.properties
+*.keystore
 build/
 .gradle/

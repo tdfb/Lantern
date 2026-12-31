@@ -1,0 +1,14 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- handle -->
+    <path android:pathData="M44,38 C44,24 64,24 64,38" android:strokeColor="#f8f8f2" android:strokeWidth="3" android:fillColor="#00000000" />
+    <!-- cap, glass and base -->
+    <path android:pathData="M40,38 H68 L64,44 H44 Z" android:fillColor="#f8f8f2" />
+    <path android:pathData="M44,46 H64 L68,68 H40 Z" android:strokeColor="#f8f8f2" android:strokeWidth="3" android:fillColor="#00000000" />
+    <path android:pathData="M38,70 H70 L68,76 H40 Z" android:fillColor="#f8f8f2" />
+    <!-- flame -->
+    <path android:pathData="M54,50 C62,58 60,65 54,65 C48,65 46,58 54,50 Z" android:fillColor="#ffb86c" />
+</vector>
