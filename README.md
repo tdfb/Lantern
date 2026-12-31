@@ -14,7 +14,7 @@ phone  --TLS 1.3, both sides prove a key-->  lantern-gateway :8443
 llama-server stays on 127.0.0.1 and is not changed, so Hermit and Continue keep
 working.
 
-## Set up the gateway (Ubuntu 24.04)
+## Set up the gateway (Ubuntu 24.04 or 26.04)
 
 ```sh
 sudo apt install git ghc cabal-install zlib1g-dev openssl qrencode curl
@@ -35,8 +35,8 @@ deploy/ufw.sh 192.168.1.0/24         # your subnet; run with no argument to see 
   not: `loginctl enable-linger`.
 - Give the desktop a fixed address in your router, so the phone can find it.
 
-About `deploy/cabal.config`: Ubuntu's `cabal` is too old to trust Hackage's
-current signing keys. The file names them, for this project only, without
+About `deploy/cabal.config`: older `cabal` versions, Ubuntu 24.04's among them,
+don't trust Hackage's current signing keys. The file names them, for this project only, without
 touching your own `cabal` settings. Compare them with
 [the key holders' list](https://github.com/haskell-infra/hackage-root-keys).
 
@@ -89,7 +89,6 @@ ignores the field: please say so.
 | The phone can't reach the desktop | same Wi-Fi? `sudo ufw status`; some routers keep Wi-Fi devices apart ("client isolation") |
 | It stopped working after a restart of the router | the desktop's address changed: restart the service and give it a fixed address |
 | `cabal` says `root.json does not have enough signatures` | use `deploy/build.sh`, not `cabal` by itself |
-| `cabal` can't find a version of `base` | the versions in `cabal.project.freeze` are for Ubuntu's GHC 9.4.7; with another GHC, delete that file |
 | `no_model` | start `~/bin/qwen4` or `~/bin/inkling` |
 
 ## For the app (and for the curious)

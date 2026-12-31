@@ -11,19 +11,24 @@ permissions:
 
 jobs:
   test:
-    # the same compiler and cabal as Ubuntu 24.04 gives you
-    runs-on: ubuntu-24.04
+    # each Ubuntu release with the compiler and cabal it ships
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ["24.04", "26.04"]
+    runs-on: ubuntu-latest
+    container: ubuntu:${{ matrix.ubuntu }}
     steps:
+      - run: >
+          apt-get update && apt-get install -y
+          ca-certificates git ghc cabal-install zlib1g-dev openssl qrencode curl
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y ghc cabal-install qrencode zlib1g-dev
       - uses: actions/cache@v4
         with:
           path: |
             ~/.cabal
             ~/.cache/cabal
             ~/.local/state/cabal
-          key: cabal-${{ hashFiles('cabal.project.freeze') }}
-      - run: /usr/bin/cabal --config-file=deploy/cabal.config update
-      - run: >
-          /usr/bin/cabal --config-file=deploy/cabal.config test all
-          --with-compiler=/usr/bin/ghc --test-show-details=direct
+          key: cabal-${{ matrix.ubuntu }}-${{ hashFiles('cabal.project', 'gateway/lantern-gateway.cabal') }}
+      - run: cabal --config-file=deploy/cabal.config update
+      - run: cabal --config-file=deploy/cabal.config test all --test-show-details=direct
